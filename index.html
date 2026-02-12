@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Territorio 5</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #map { height: 100vh; width: 100%; }
+        
+        /* --- ESTILOS DE LA LEYENDA (PC) --- */
+        .legend { 
+            position: absolute; bottom: 30px; left: 10px; z-index: 1000; 
+            background: white; padding: 15px; border-radius: 10px; 
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3); line-height: 1.6;
+            min-width: 180px;
+        }
+        .info-update { font-size: 0.8em; color: #555; margin-top: 8px; border-top: 1px solid #eee; padding-top: 5px; }
+
+        /* --- ESTILOS PARA MÓVILES --- */
+        @media (max-width: 600px) {
+            .legend {
+                bottom: 25px; left: 10px; padding: 8px 10px;
+                font-size: 12px; line-height: 1.3;
+                width: auto; min-width: unset; max-width: 160px;
+                background: rgba(255, 255, 255, 0.95);
+            }
+            .legend strong { font-size: 1.1em; display: block; margin-bottom: 2px; }
+            .info-update { margin-top: 4px; padding-top: 4px; font-size: 0.9em; }
+        }
+
+        /* Estilos del Popup y Comentarios */
+        .popup-content { min-width: 250px; max-height: 300px; overflow-y: auto; }
+        .popup-header { font-weight: bold; margin-bottom: 10px; border-bottom: 1px solid #ccc; padding-bottom: 5px; }
+        
+        .btn-status { width: 100%; padding: 8px; border: none; border-radius: 4px; cursor: pointer; color: white; font-weight: bold; margin-bottom: 15px; transition: background 0.3s; }
+        .btn-terminado { background-color: #2ecc71; }
+        .btn-pendiente { background-color: #e74c3c; }
+        .btn-status:hover { opacity: 0.9; }
+
+        .comments-section { background: #f9f9f9; padding: 10px; border-radius: 5px; }
+        .comment-list { list-style: none; padding: 0; margin: 0 0 10px 0; max-height: 100px; overflow-y: auto; font-size: 0.9em; }
+        .comment-item { border-bottom: 1px solid #eee; padding: 5px 0; }
+        .comment-date { font-size: 0.7em; color: #888; display: block; }
+        
+        .comment-input-area { display: flex; gap: 5px; }
+        .comment-input { flex: 1; padding: 5px; border: 1px solid #ddd; border-radius: 3px; }
+        .btn-send { background: #3498db; color: white; border: none; padding: 5px 10px; border-radius: 3px; cursor: pointer; }
+        .btn-send:hover { background: #2980b9; }
+
+        .etiqueta-territorio {
+            background: transparent; border: none; box-shadow: none;
+            color: #2980b9; font-weight: bold; font-size: 14px;
+            text-shadow: 1px 1px 2px white;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="legend">
+        <strong>Simbología</strong><br>
+        <span style="color: #e74c3c">●</span> Manzana Pendiente<br>
+        <span style="color: #2ecc71">●</span> Manzana Terminada<br>
+        <span style="color: #3498db; opacity: 0.6">■</span> Territorio
+        <div id="last-action" class="info-update">Cargando datos...</div>
+    </div>
+    
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="config.js"></script>
+    <script>
+    const script = document.createElement('script');
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${CONFIG.GOOGLE_MAPS_KEY}`;
+    script.async = false; // Importante para que cargue antes que tu mapa
+    document.head.appendChild(script);
+    </script>
+    <script src="https://unpkg.com/leaflet.gridlayer.googlemutant@latest/dist/Leaflet.GoogleMutant.js"></script>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+        import { getDatabase, ref, update, push, onChildAdded, onChildChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+
+        // Configuración Firebase (NUEVO - Leyendo desde config.js)
+        const firebaseConfig = CONFIG.FIREBASE;
+
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+        const progresoRef = ref(db, 'progreso_manzanas');
+
+        const map = L.map('map').setView([20.618, -103.232], 16);
+        const googleRoadmap = L.gridLayer.googleMutant({ type: 'roadmap' });
+        
+        const capaManzanas = L.layerGroup();
+        const capaTerritorios = L.layerGroup();
+        const capasPorId = {}; 
+        const estadoLocal = {};
+        let ultimaFechaGlobal = 0;
+
+        const formatearFecha = (timestamp) => {
+            if(!timestamp) return "Sin datos";
+            const d = new Date(timestamp);
+            return d.toLocaleDateString('es-MX', {day: '2-digit', month: '2-digit'}) + " " + d.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+        };
+
+        const actualizarEstiloManzana = (id, data) => {
+            if (capasPorId[id]) {
+                const completado = data && typeof data === 'object' ? data.completado : false;
+                capasPorId[id].setStyle({
+                    fillColor: completado ? '#2ecc71' : '#e74c3c',
+                    weight: 2, opacity: 1, color: 'white', fillOpacity: 0.4
+                });
+            }
+        };
+
+        const crearPopupContent = (id) => {
+            const data = estadoLocal[id] || { completado: false, comentarios: {} };
+            const div = document.createElement('div');
+            div.className = 'popup-content';
+            const estadoTexto = data.completado ? "MARCAR PENDIENTE" : "MARCAR TERMINADO";
+            const claseBtn = data.completado ? "btn-pendiente" : "btn-terminado";
+            
+            div.innerHTML = `
+                <div class="popup-header">Manzana: ${id}</div>
+                <button id="btn-toggle-${id}" class="btn-status ${claseBtn}">${estadoTexto}</button>
+                <div class="comments-section">
+                    <strong>Comentarios:</strong>
+                    <ul id="lista-comentarios-${id}" class="comment-list">
+                        <li style="color:#999; font-style:italic;">Cargando...</li>
+                    </ul>
+                    <div class="comment-input-area">
+                        <input type="text" id="input-comentario-${id}" class="comment-input" placeholder="..." />
+                        <button id="btn-send-${id}" class="btn-send">Env</button>
+                    </div>
+                </div>
+            `;
+            div.querySelector(`#btn-toggle-${id}`).onclick = () => {
+                update(ref(db, 'progreso_manzanas/' + id), { completado: !data.completado, fecha: Date.now() });
+                map.closePopup();
+            };
+            const inputComment = div.querySelector(`#input-comentario-${id}`);
+            const enviarComentario = () => {
+                const texto = inputComment.value.trim();
+                if(texto) {
+                    push(ref(db, `progreso_manzanas/${id}/comentarios`), { texto: texto, fecha: Date.now() });
+                    inputComment.value = "";
+                }
+            };
+            div.querySelector(`#btn-send-${id}`).onclick = enviarComentario;
+            inputComment.addEventListener("keypress", (e) => { if (e.key === "Enter") enviarComentario(); });
+
+            const lista = div.querySelector(`#lista-comentarios-${id}`);
+            const comentariosObj = data.comentarios || {};
+            const htmlComentarios = Object.values(comentariosObj)
+                .sort((a, b) => b.fecha - a.fecha)
+                .map(c => `<li class="comment-item">${c.texto}<span class="comment-date">${formatearFecha(c.fecha)}</span></li>`)
+                .join('');
+            lista.innerHTML = htmlComentarios || '<li style="color:#999;">Sin comentarios.</li>';
+            return div;
+        };
+
+        const cargarManzanas = () => {
+            fetch('manzanas.json').then(res => res.json()).then(data => {
+                const geojsonLayer = L.geoJSON(data, {
+                    style: { fillColor: '#e74c3c', weight: 2, color: 'white', fillOpacity: 0.4 },
+                    onEachFeature: (feature, layer) => {
+                        const id = feature.properties.id;
+                        if (!id) return;
+                        capasPorId[id] = layer;
+                        layer.bindTooltip("M: " + id);
+                        layer.on('mouseover', function() { this.setStyle({ weight: 4, color: '#333', fillOpacity: 0.6 }); });
+                        layer.on('mouseout', function() { actualizarEstiloManzana(id, estadoLocal[id]); });
+                        layer.on('click', () => {
+                            const popupContent = crearPopupContent(id);
+                            layer.bindPopup(popupContent).openPopup();
+                        });
+                    }
+                }).addTo(capaManzanas);
+                map.fitBounds(geojsonLayer.getBounds());
+            });
+        };
+
+        const cargarTerritorios = () => {
+            fetch('territorios.json').then(res => res.json()).then(data => {
+                L.geoJSON(data, {
+                    style: { fillColor: '#3498db', weight: 3, color: '#2980b9', fillOpacity: 0.15, dashArray: '5, 10' },
+                    onEachFeature: (feature, layer) => {
+                        const tId = feature.properties.id; 
+                        if (tId) layer.bindTooltip(tId, { permanent: true, direction: 'center', className: 'etiqueta-territorio' });
+                        layer.on('mouseover', function() { this.setStyle({ fillOpacity: 0.3, weight: 5 }); });
+                        layer.on('mouseout', function() { this.setStyle({ fillOpacity: 0.15, weight: 3 }); });
+                    }
+                }).addTo(capaTerritorios);
+            }).catch(e => console.log(e));
+        };
+
+        cargarManzanas();
+        cargarTerritorios();
+
+        const overlayMaps = { "Manzanas": capaManzanas, "Territorios": capaTerritorios };
+        L.control.layers(null, overlayMaps, { collapsed: false }).addTo(map);
+        map.addLayer(googleRoadmap);
+        map.addLayer(capaManzanas);
+
+        const manejarCambio = (snapshot) => {
+            const id = snapshot.key;
+            const data = snapshot.val();
+            estadoLocal[id] = data;
+            actualizarEstiloManzana(id, data);
+            if (data.fecha && data.fecha > ultimaFechaGlobal) {
+                ultimaFechaGlobal = data.fecha;
+                const divInfo = document.getElementById('last-action');
+                divInfo.innerHTML = `<strong>Último:</strong> M-${id}<br>${formatearFecha(data.fecha)}`;
+                divInfo.style.backgroundColor = "#fff3cd";
+                setTimeout(() => divInfo.style.backgroundColor = "transparent", 1000);
+            }
+        };
+
+        onChildAdded(progresoRef, manejarCambio);
+        onChildChanged(progresoRef, manejarCambio);
+
+        // --- UBICACIÓN EN TIEMPO REAL  ---
+        let usuarioMarker = null;
+
+        map.on('locationfound', function(e) {
+            // Si ya existe el marcador, solo lo movemos (animación suave)
+            if (usuarioMarker) {
+                usuarioMarker.setLatLng(e.latlng);
+            } else {
+                // Si no existe, lo creamos
+                usuarioMarker = L.circleMarker(e.latlng, {
+                    radius: 8,            // Tamaño del punto central
+                    fillColor: '#4285F4', // Azul Google
+                    color: '#ffffff',     // Borde blanco
+                    weight: 2,
+                    opacity: 1,
+                    fillOpacity: 1
+                }).addTo(map);
+            }
+        });
+
+        // Error de ubicación
+        map.on('locationerror', function(e) {
+            console.log("No se pudo obtener ubicación: " + e.message);
+        });
+
+        // Iniciar rastreo continuo
+        map.locate({ setView: false, watch: true, enableHighAccuracy: true });
+
+    </script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# Archivos de sistema y logs
+.DS_Store
+Thumbs.db
+*.log
+
+# Dependencias (si usas Node.js)
+node_modules/
+
+# Archivos con claves secretas (¡Lo más importante!)
+.env
+secrets.json
